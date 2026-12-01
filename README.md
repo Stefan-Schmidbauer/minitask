@@ -172,6 +172,8 @@ Contributions are welcome! Feel free to open issues or submit pull requests.
 
 MIT License - see [LICENSE](LICENSE) for details.
 
+Private project, not part of any commercial offering; provided free of charge and as is, without warranty or support commitment.
+
 ## Authors
 
 - Stefan Schmidbauer
