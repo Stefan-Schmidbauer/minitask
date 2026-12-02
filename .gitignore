@@ -16,3 +16,6 @@ build/
 install.log
 *_profile.ini
 requirements_frozen.txt
+
+# Editor
+/.vscode/
