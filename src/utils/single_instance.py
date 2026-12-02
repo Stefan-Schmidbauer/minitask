@@ -45,6 +45,10 @@ class SingleInstance(QObject):
             QLocalServer.removeServer(self._name)
             self._server.listen(self._name)
 
+    def close(self) -> None:
+        """Stop listening, so a restarted MiniTask can take over."""
+        self._server.close()
+
     def _on_new_connection(self):
         socket = self._server.nextPendingConnection()
         if not socket:

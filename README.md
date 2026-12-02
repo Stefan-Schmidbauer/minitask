@@ -24,6 +24,7 @@ A lightweight CalDAV task manager desktop application built with PySide6 (Qt6) a
 - Undo completed (deleted) tasks — optional, with a configurable grace period (1–60 s)
 - Keyboard shortcuts for fast workflow
 - Always-on-top mode
+- Adjustable UI scale (50–180 %) via the `A-`/`A+` buttons or `Ctrl`+`-`/`+` — MiniTask restarts briefly to apply it
 - Secure credential storage via system keyring
 - Remembers window position between sessions
 - Single instance — launching MiniTask again brings the running window to the front instead of opening a second one
@@ -84,6 +85,12 @@ venv\Scripts\python main.py
 
 On first launch, you will be prompted to enter your CalDAV server credentials and select a calendar.
 
+The window is split into three areas:
+
+- **Toolbar (top):** configuration — server settings, auto-sync, always-on-top, undo with its grace period, and the UI scale (`A-`/`A+`)
+- **Button bar (bottom):** actions — *Refresh*, *Catch Up*, *About* and *Quit*
+- **Status bar:** sync results, errors and other messages
+
 Only one MiniTask instance runs per user. Starting it again (from the menu, a launcher or `./start.sh`) does not open a second window — the running one is restored and brought to the front.
 
 ### Desktop Entry (Linux)
@@ -119,6 +126,9 @@ python main.py
 | `F5`       | Refresh tasks        |
 | `Ctrl+Z`   | Undo last completion |
 | `Escape`   | Clear search         |
+| `Ctrl++`   | Larger UI (also `Ctrl+=`) |
+| `Ctrl+-`   | Smaller UI           |
+| `Ctrl+0`   | Reset UI scale to 100 % |
 
 ## Configuration
 

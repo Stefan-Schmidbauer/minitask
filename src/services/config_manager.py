@@ -80,9 +80,32 @@ def _keyring_set(username: str, password: str) -> bool:
         return False
 
 
+def default_config_dir() -> Path:
+    if os.name == "nt":
+        base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    return base / "minitask"
+
+
+def read_settings_file(config_dir: Path | None = None) -> dict:
+    """Read settings.json without the keyring (no password).
+
+    Works before the QApplication exists, e.g. to read the UI scaling.
+    Returns {} if the file is missing or unreadable.
+    """
+    config_file = (config_dir or default_config_dir()) / "settings.json"
+    try:
+        with open(config_file, "r", encoding="utf-8") as f:
+            settings = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return settings if isinstance(settings, dict) else {}
+
+
 class ConfigManager:
     def __init__(self, config_dir: Path | None = None):
-        self._config_dir = config_dir or self._get_default_config_dir()
+        self._config_dir = config_dir or default_config_dir()
         self._config_file = self._config_dir / "settings.json"
         if not _keyring_available():
             if os.name == "nt":
@@ -94,13 +117,6 @@ class ConfigManager:
                 "System keyring not available. "
                 "Please ensure a keyring service is running (e.g. gnome-keyring, kwallet)."
             )
-
-    def _get_default_config_dir(self) -> Path:
-        if os.name == "nt":
-            base = Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming"))
-        else:
-            base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-        return base / "minitask"
 
     def exists(self) -> bool:
         return self._config_file.exists()

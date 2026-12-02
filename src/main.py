@@ -1,11 +1,14 @@
 import logging
+import os
+import subprocess
 import sys
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from src.services.caldav_client import CalDAVService
-from src.services.config_manager import ConfigManager
+from src.services.config_manager import ConfigManager, read_settings_file
 from src.utils.single_instance import SingleInstance
+from src.utils.ui_scaling import UI_SCALING_DEFAULT, clamp_ui_scaling, qt_scale_factor
 from src.views.main_window import MainWindow
 from src.views.settings_dialog import SettingsDialog
 
@@ -15,8 +18,23 @@ logging.basicConfig(
 )
 
 
+def _restart() -> None:
+    """Start MiniTask again with the same command line, e.g. to apply a new UI scale."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if os.name == "nt":
+        # os.execv doesn't replace the process on Windows and breaks paths with spaces
+        subprocess.Popen([sys.executable, *sys.orig_argv[1:]])
+        sys.exit(0)
+    os.execv(sys.executable, sys.orig_argv)
+
+
 def main():
-    app = QApplication(sys.argv)
+    ui_scaling = clamp_ui_scaling(
+        read_settings_file().get("ui_scaling", UI_SCALING_DEFAULT)
+    )
+    with qt_scale_factor(ui_scaling):
+        app = QApplication(sys.argv)
     app.setApplicationName("MiniTask")
     app.setStyle("Fusion")
 
@@ -38,8 +56,10 @@ def main():
         dialog = SettingsDialog(config)
         if dialog.exec() != SettingsDialog.DialogCode.Accepted:
             sys.exit(0)
-        config = dialog.get_config()
-        if config:
+        new_config = dialog.get_config()
+        if new_config:
+            # Keep UI preferences (scaling, undo, window geometry)
+            config = {**config, **new_config}
             config_manager.save(config)
 
     if config:
@@ -51,15 +71,22 @@ def main():
             dialog = SettingsDialog(config)
             if dialog.exec() != SettingsDialog.DialogCode.Accepted:
                 sys.exit(1)
-            config = dialog.get_config()
-            if config:
+            new_config = dialog.get_config()
+            if new_config:
+                config = {**config, **new_config}
                 config_manager.save(config)
                 service.connect(
                     config["server_url"], config["username"], config["password"]
                 )
                 service.set_current_calendar(config["calendar_url"])
 
-    window = MainWindow(service, config_manager)
+    window = MainWindow(service, config_manager, ui_scaling)
     single_instance.activation_requested.connect(window.bring_to_front)
     window.show()
-    sys.exit(app.exec())
+    exit_code = app.exec()
+
+    if window.restart_requested:
+        window.wait_for_worker()
+        single_instance.close()
+        _restart()
+    sys.exit(exit_code)

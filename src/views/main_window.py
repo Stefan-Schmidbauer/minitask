@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QToolBar,
     QVBoxLayout,
@@ -23,6 +24,12 @@ from src.services.caldav_client import CalDAVService
 from src.services.config_manager import ConfigManager
 from src.utils.date_helpers import increment_date, increment_month, today_iso
 from src.utils.sorting import sort_tasks
+from src.utils.ui_scaling import (
+    UI_SCALING_DEFAULT,
+    UI_SCALING_STEP,
+    clamp_ui_scaling,
+    format_ui_scaling,
+)
 from src.utils.x11 import activate_window
 from src.views.about_dialog import AboutDialog
 from src.views.edit_dialog import EditDialog
@@ -35,6 +42,7 @@ AUTO_SYNC_INTERVAL = 60000  # 60 seconds
 UNDO_DEFAULT_SECONDS = 5  # default grace period before a completed task is deleted
 UNDO_MIN_SECONDS = 1
 UNDO_MAX_SECONDS = 60
+UI_SCALING_RESTART_DELAY = 1500  # ms after the last A-/A+ click before restarting
 
 
 class CalDAVWorker(QThread):
@@ -81,10 +89,23 @@ class CalDAVWorker(QThread):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, service: CalDAVService, config_manager: ConfigManager):
+    def __init__(
+        self,
+        service: CalDAVService,
+        config_manager: ConfigManager,
+        ui_scaling: float = UI_SCALING_DEFAULT,
+    ):
         super().__init__()
         self.service = service
         self.config_manager = config_manager
+        # Scaling this process runs with (QT_SCALE_FACTOR) and the one chosen via A-/A+,
+        # which takes effect after a restart
+        self._ui_scaling = ui_scaling
+        self._pending_ui_scaling = ui_scaling
+        self.restart_requested = False
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.timeout.connect(self._restart)
         self.tasks: list[Task] = []
         self._worker: CalDAVWorker | None = None
         self._search_text = ""
@@ -103,9 +124,11 @@ class MainWindow(QMainWindow):
 
     def _setup_ui(self):
         self.setWindowTitle("MiniTask")
-        self.setMinimumSize(700, 500)
+        # Narrow enough for a side-by-side layout; below ~480 the fixed table
+        # columns (~340 px) leave almost no room for task titles
+        self.setMinimumSize(480, 500)
 
-        # --- Toolbar ---
+        # --- Toolbar: configuration (actions live in the bottom bar) ---
         toolbar = QToolBar("Main Toolbar")
         toolbar.setMovable(False)
         self.addToolBar(toolbar)
@@ -113,18 +136,6 @@ class MainWindow(QMainWindow):
         settings_action = QAction("\u2699 Settings", self)
         settings_action.triggered.connect(self._open_settings)
         toolbar.addAction(settings_action)
-
-        toolbar.addSeparator()
-
-        refresh_action = QAction("\u21bb Refresh", self)
-        refresh_action.setToolTip("Refresh (F5)")
-        refresh_action.triggered.connect(self._load_tasks)
-        toolbar.addAction(refresh_action)
-
-        catch_up_action = QAction("\u23ed Catch Up", self)
-        catch_up_action.setToolTip("Set all overdue tasks to today")
-        catch_up_action.triggered.connect(self._catch_up)
-        toolbar.addAction(catch_up_action)
 
         toolbar.addSeparator()
 
@@ -160,7 +171,20 @@ class MainWindow(QMainWindow):
         self._undo_seconds_spin.valueChanged.connect(self._on_undo_seconds_changed)
         toolbar.addWidget(self._undo_seconds_spin)
 
-        # About and Quit removed from toolbar — they live in the bottom bar now
+        # UI scale, right-aligned
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+
+        zoom_out_action = QAction("A-", self)
+        zoom_out_action.setToolTip("Smaller UI (Ctrl+-)")
+        zoom_out_action.triggered.connect(self._zoom_out)
+        toolbar.addAction(zoom_out_action)
+
+        zoom_in_action = QAction("A+", self)
+        zoom_in_action.setToolTip("Larger UI (Ctrl++)")
+        zoom_in_action.triggered.connect(self._zoom_in)
+        toolbar.addAction(zoom_in_action)
 
         # --- Central Widget ---
         central = QWidget()
@@ -271,19 +295,29 @@ class MainWindow(QMainWindow):
         self.task_table.date_change_requested.connect(self._on_set_date)
         main_layout.addWidget(self.task_table, stretch=1)
 
-        # Bottom bar: status label + buttons
+        # Bottom bar: actions left, app buttons right
         bottom_layout = QHBoxLayout()
         bottom_layout.setSpacing(8)
-
-        self.status_label = QLabel("Ready")
-        self.status_label.setStyleSheet("font-size: 12px; color: #666;")
-        bottom_layout.addWidget(self.status_label, stretch=1)
 
         blue_btn_style = (
             "QPushButton { background: #337ab7; color: white; padding: 8px 16px; "
             "border: none; border-radius: 4px; font-size: 13px; font-weight: bold; }"
             "QPushButton:hover { background: #286090; }"
         )
+
+        refresh_btn = QPushButton("↻ Refresh")
+        refresh_btn.setStyleSheet(blue_btn_style)
+        refresh_btn.setToolTip("Refresh (F5)")
+        refresh_btn.clicked.connect(self._load_tasks)
+        bottom_layout.addWidget(refresh_btn)
+
+        catch_up_btn = QPushButton("⏭ Catch Up")
+        catch_up_btn.setStyleSheet(blue_btn_style)
+        catch_up_btn.setToolTip("Set all overdue tasks to today")
+        catch_up_btn.clicked.connect(self._catch_up)
+        bottom_layout.addWidget(catch_up_btn)
+
+        bottom_layout.addStretch(1)
 
         about_btn = QPushButton("About")
         about_btn.setStyleSheet(blue_btn_style)
@@ -295,7 +329,17 @@ class MainWindow(QMainWindow):
         quit_btn.clicked.connect(self.close)
         bottom_layout.addWidget(quit_btn)
 
+        # Symbols like ⏭ come from a fallback font with a taller line height
+        button_height = about_btn.sizeHint().height()
+        for btn in (refresh_btn, catch_up_btn, about_btn, quit_btn):
+            btn.setFixedHeight(button_height)
+
         main_layout.addLayout(bottom_layout)
+
+        # Status bar: full window width, so messages are not cut off
+        self.status_label = QLabel("Ready")
+        self.status_label.setStyleSheet("font-size: 12px; color: #666; padding: 2px 8px;")
+        self.statusBar().addWidget(self.status_label, 1)
 
     # --- Keyboard Shortcuts ---
 
@@ -305,6 +349,10 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F5"), self, self._load_tasks)
         QShortcut(QKeySequence("Escape"), self, self._clear_search)
         QShortcut(QKeySequence("Ctrl+Z"), self, self._undo_complete)
+        QShortcut(QKeySequence.StandardKey.ZoomIn, self, self._zoom_in)
+        QShortcut(QKeySequence("Ctrl+="), self, self._zoom_in)  # Ctrl++ needs Shift on US layouts
+        QShortcut(QKeySequence.StandardKey.ZoomOut, self, self._zoom_out)
+        QShortcut(QKeySequence("Ctrl+0"), self, self._zoom_reset)
 
     def _focus_new_task(self):
         self.title_input.setFocus()
@@ -415,6 +463,41 @@ class MainWindow(QMainWindow):
         config["undo_seconds"] = self._undo_seconds
         self.config_manager.save(config)
 
+    # --- UI scaling ---
+
+    def _zoom_in(self):
+        self._set_ui_scaling(self._pending_ui_scaling + UI_SCALING_STEP)
+
+    def _zoom_out(self):
+        self._set_ui_scaling(self._pending_ui_scaling - UI_SCALING_STEP)
+
+    def _zoom_reset(self):
+        self._set_ui_scaling(UI_SCALING_DEFAULT)
+
+    def _set_ui_scaling(self, value: float):
+        """Choose a new UI scale; MiniTask restarts shortly after the last change.
+
+        The value is saved on close (see _save_window_state), so quitting
+        before the restart keeps it for the next start.
+        """
+        self._pending_ui_scaling = clamp_ui_scaling(value)
+        label = format_ui_scaling(self._pending_ui_scaling)
+        if self._pending_ui_scaling == self._ui_scaling:
+            self._restart_timer.stop()
+            self.status_label.setText(f"UI scale {label}")
+        else:
+            self.status_label.setText(f"UI scale {label} — restarting MiniTask to apply...")
+            self._restart_timer.start(UI_SCALING_RESTART_DELAY)
+
+    def _restart(self):
+        self.restart_requested = True
+        self.close()
+
+    def wait_for_worker(self, timeout_ms: int = 10000):
+        """Block until a running CalDAV operation (e.g. a pending delete) is done."""
+        if self._worker and self._worker.isRunning():
+            self._worker.wait(timeout_ms)
+
     # --- Search ---
 
     def _on_search_changed(self, text: str):
@@ -432,14 +515,22 @@ class MainWindow(QMainWindow):
         config = self.config_manager.load()
         geo = config.get("window_geometry")
         if geo:
-            self.setGeometry(geo["x"], geo["y"], geo["w"], geo["h"])
+            # Geometry is in Qt's logical pixels, which grow with the UI scale.
+            # Convert it so the window keeps its on-screen position and size.
+            saved_scaling = clamp_ui_scaling(geo.get("ui_scaling", UI_SCALING_DEFAULT))
+            factor = saved_scaling / self._ui_scaling
+            self.setGeometry(
+                *(round(geo[key] * factor) for key in ("x", "y", "w", "h"))
+            )
 
-    def _save_geometry(self):
+    def _save_window_state(self):
         geo = self.geometry()
         config = self.config_manager.load()
         config["window_geometry"] = {
-            "x": geo.x(), "y": geo.y(), "w": geo.width(), "h": geo.height()
+            "x": geo.x(), "y": geo.y(), "w": geo.width(), "h": geo.height(),
+            "ui_scaling": self._ui_scaling,
         }
+        config["ui_scaling"] = self._pending_ui_scaling
         self.config_manager.save(config)
 
     def bring_to_front(self):
@@ -455,7 +546,8 @@ class MainWindow(QMainWindow):
             activate_window(int(self.winId()))
 
     def closeEvent(self, event):
-        self._save_geometry()
+        self._restart_timer.stop()
+        self._save_window_state()
         # If there's a pending delete, execute it before closing
         if self._pending_delete:
             self._execute_pending_delete()
@@ -674,7 +766,8 @@ class MainWindow(QMainWindow):
         if dialog.exec() == SettingsDialog.DialogCode.Accepted:
             new_config = dialog.get_config()
             if new_config:
-                self.config_manager.save(new_config)
+                # Keep UI preferences (scaling, undo, window geometry)
+                self.config_manager.save({**config, **new_config})
                 try:
                     self.service.connect(
                         new_config["server_url"],
